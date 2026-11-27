@@ -239,7 +239,9 @@ test('終端機與別的工具都留給原本的畫法', async ($, on) => {
 })
 
 const DATA = 'D:\\plugin-data'
-const THUMBS = `${DATA}\\thumbs`
+// 測試環境會把路徑改成本機格式：Windows 把 /plugin-data 補上磁碟代號，
+// 其他系統把 D:\plugin-data 當成相對路徑補上工作目錄，所以只比對插件資料夾以下的部分
+const fromData = (path: string) => path.replace(/\\/g, '/').replace(/^.*plugin-data\//, '')
 const keptRow = (id: string, file: string) =>
   ({
     plugin: 'image-pane',
@@ -275,7 +277,7 @@ test('畫過的圖會存一份縮圖，存的位置在插件資料夾', async ($
   const ui = await $.ui.mount(keptRow('keep-1', 'C:\\tmp\\shot.png'))
 
   expect(String((await ui.find({ type: 'Svg' }))?.props.source)).toContain('data:image/png;base64,')
-  expect([...written.keys()]).toEqual([`${THUMBS}\\${thumbName('keep-1', 'C:\\tmp\\shot.png')}`])
+  expect([...written.keys()].map(fromData)).toEqual([`thumbs/${thumbName('keep-1', 'C:\\tmp\\shot.png')}`])
   expect(JSON.parse([...written.values()][0] ?? '{}')).toMatchObject({
     v: 1,
     path: 'C:\\tmp\\shot.png',
@@ -290,7 +292,7 @@ test('原檔被清掉後改畫保存的縮圖，不顯示開啟原圖', async ($
   // 上一次開對話時存下的縮圖
   const kept = new Map([
     [
-      `${THUMBS}\\${thumbName('keep-2', 'C:\\tmp\\gone.png')}`,
+      `thumbs/${thumbName('keep-2', 'C:\\tmp\\gone.png')}`,
       JSON.stringify({ v: 1, path: 'C:\\tmp\\gone.png', svg: '<svg xmlns="http://www.w3.org/2000/svg"/>', width: 5, height: 7 }),
     ],
   ])
@@ -299,7 +301,7 @@ test('原檔被清掉後改畫保存的縮圖，不顯示開啟原圖', async ($
   on('fs.read', (_, e) => {
     const path = pathOf(e)
     if (!path.endsWith('.json')) originalReads += 1
-    const text = kept.get(path)
+    const text = kept.get(fromData(path))
     return text === undefined ? { deny: 'ENOENT' } : { value: text }
   })
 
@@ -329,9 +331,9 @@ test('拿不到插件資料夾就不存縮圖，照樣畫圖', async ($, on) => 
   await ui.unmount()
 })
 
-for (const [system, value, expected, data, sep] of [
-  ['Windows', 'Windows_NT', 'powershell.exe', DATA, '\\'],
-  ['其他系統', undefined, 'sh', '/data', '/'],
+for (const [system, value, expected, data] of [
+  ['Windows', 'Windows_NT', 'powershell.exe', DATA],
+  ['其他系統', undefined, 'sh', '/plugin-data'],
 ] as const) {
   test(`${system}保存的縮圖超過上限就從最舊的刪起`, async ($, on) => {
     const runs: string[] = []
@@ -365,9 +367,7 @@ for (const [system, value, expected, data, sep] of [
     expect(lists.length).toBe(0)
     await clock.advance(2000)
 
-    // 測試環境在 Windows 上會把 /data 補成 C:\data，比對時去掉磁碟代號、統一斜線
-    const plain = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
-    expect(lists.map(plain)).toEqual([plain(`${data}${sep}thumbs`)])
+    expect(lists.map(fromData)).toEqual(['thumbs'])
     expect(runs.length).toBe(1)
     expect(runs[0]).toContain(expected)
     expect(runs[0]).toContain('old.json')
