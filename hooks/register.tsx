@@ -1,6 +1,7 @@
 import type { EngineInterface, Register } from 'claude-code'
 
 import { decodeBase64, sniff } from './image'
+import { pruneThumbs, readThumb, writeThumb } from './thumbs'
 
 const PANE = 'image-pane'
 const TOOL_NAME = 'show_image'
@@ -17,8 +18,12 @@ const QUALITIES: ReadonlyArray<readonly [string, number]> = [
   ['jpeg', 60],
 ]
 const MISSING_TOOL = 127
+// 開對話後先等一下再清縮圖，之後每十分鐘看一次總量
+const PRUNE_FIRST_MS = 30 * 1000
+const PRUNE_EVERY_MS = 10 * 60 * 1000
 
-type Shown = { path: string; caption: string; svg: string; width: number; height: number }
+// isCopy：原檔已不在，畫的是保存的縮圖
+type Shown = { path: string; caption: string; svg: string; width: number; height: number; isCopy?: boolean }
 
 // Windows 用內建的 System.Drawing 縮圖，路徑走環境變數，不拼進指令
 const ENCODE_WINDOWS = String.raw`
@@ -197,18 +202,38 @@ function readInput(input: unknown) {
   }
 }
 
-// 依工具呼叫與路徑記下要畫的圖；重開對話後從當時的路徑重新載入，失敗就記 null 不再重試
+// 依工具呼叫與路徑記下要畫的圖；失敗就記 null 不再重試
 const loaded = new Map<string, Promise<Shown | null>>()
 let latest: Shown | undefined
+
+// 先找保存的縮圖（畫當時傳的那張，也免得重開對話又要縮一次），沒有才讀原檔並存一份
+async function loadKept($: EngineInterface, id: string, path: string, caption: string): Promise<Shown> {
+  const kept = await readThumb($, id, path)
+  if (kept) {
+    const hasOriginal = await $.fs.exists(path).catch(() => false)
+    return { ...kept, caption, isCopy: !hasOriginal }
+  }
+  const shown = await load($, path, caption)
+  await writeThumb($, id, shown)
+  return shown
+}
 
 function loadOnce($: EngineInterface, id: string, path: string, caption: string) {
   const key = `${id}:${path}`
   let pending = loaded.get(key)
   if (!pending) {
-    pending = load($, path, caption).catch(() => null)
+    pending = loadKept($, id, path, caption).catch(() => null)
     loaded.set(key, pending)
   }
   return pending
+}
+
+async function prune($: EngineInterface) {
+  try {
+    await pruneThumbs($)
+  } catch {
+    // 下一輪再清
+  }
 }
 
 export const register: Register = on => {
@@ -232,6 +257,8 @@ export const register: Register = on => {
       description: '在面板顯示一張本機圖片：/img <路徑>',
       argumentHint: '<路徑>',
     })
+    $.clock.after(PRUNE_FIRST_MS, () => void prune($))
+    $.clock.every(PRUNE_EVERY_MS, () => void prune($))
     return next(e)
   })
 
@@ -241,6 +268,7 @@ export const register: Register = on => {
     try {
       const shown = await load($, path, caption)
       loaded.set(`${e.tool_use_id}:${path}`, Promise.resolve(shown))
+      await writeThumb($, e.tool_use_id, shown)
       $.ui.invalidate('ui.render')
       const size = shown.width ? `，面板顯示尺寸 ${shown.width}x${shown.height}` : ''
       return { result: `已在本機顯示 ${path}${size}` }
@@ -286,7 +314,11 @@ export const register: Register = on => {
         {images.map(image => (
           <Box flexDirection="column" key={image.path}>
             <Svg source={image.svg} alt={caption || image.path} />
-            <Button key={`open:${image.path}`} label="開啟原圖" onPress={() => void openOriginal($, image.path)} />
+            {image.isCopy ? (
+              <Text dimColor>原檔已不在，這是保存的縮圖</Text>
+            ) : (
+              <Button key={`open:${image.path}`} label="開啟原圖" onPress={() => void openOriginal($, image.path)} />
+            )}
           </Box>
         ))}
       </Box>

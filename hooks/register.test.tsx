@@ -1,6 +1,7 @@
-import { expect, test } from 'claude-code/testing'
+import { expect, mock, test } from 'claude-code/testing'
 
 import { decodeBase64, sniff } from './image'
+import { LIMIT_BYTES, thumbName } from './thumbs'
 
 const TOOL = 'mcp__image-pane__show_image'
 // 1x1 的 PNG
@@ -236,3 +237,147 @@ test('終端機與別的工具都留給原本的畫法', async ($, on) => {
     await ui.unmount()
   }
 })
+
+const DATA = 'D:\\plugin-data'
+const THUMBS = `${DATA}\\thumbs`
+const keptRow = (id: string, file: string) =>
+  ({
+    plugin: 'image-pane',
+    component: 'ToolUse',
+    requestId: id,
+    surface: 'vscode',
+    props: {
+      tool_use_id: id,
+      tool: 'SendUserFile',
+      input: { files: [file], caption: '截圖', status: 'normal' },
+      isRunning: false,
+      isErrored: false,
+      isInterrupted: false,
+    },
+  }) as never
+const pathOf = (e: unknown) => (e as { path: string }).path
+
+test('畫過的圖會存一份縮圖，存的位置在插件資料夾', async ($, on) => {
+  const written = new Map<string, string>()
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
+  on('fs.exists', () => FILE_EXISTS)
+  on('fs.read', (_, e) => {
+    const path = pathOf(e)
+    const text = written.get(path)
+    if (path.endsWith('.json')) return text === undefined ? { deny: 'ENOENT' } : { value: text }
+    return { value: { base64: PNG } }
+  })
+  on('fs.write', (_, e) => {
+    written.set(pathOf(e), (e as unknown as { text: string }).text)
+    return { value: undefined }
+  })
+
+  const ui = await $.ui.mount(keptRow('keep-1', 'C:\\tmp\\shot.png'))
+
+  expect(String((await ui.find({ type: 'Svg' }))?.props.source)).toContain('data:image/png;base64,')
+  expect([...written.keys()]).toEqual([`${THUMBS}\\${thumbName('keep-1', 'C:\\tmp\\shot.png')}`])
+  expect(JSON.parse([...written.values()][0] ?? '{}')).toMatchObject({
+    v: 1,
+    path: 'C:\\tmp\\shot.png',
+    width: 1,
+    height: 1,
+  })
+  await ui.unmount()
+})
+
+test('原檔被清掉後改畫保存的縮圖，不顯示開啟原圖', async ($, on) => {
+  let originalReads = 0
+  // 上一次開對話時存下的縮圖
+  const kept = new Map([
+    [
+      `${THUMBS}\\${thumbName('keep-2', 'C:\\tmp\\gone.png')}`,
+      JSON.stringify({ v: 1, path: 'C:\\tmp\\gone.png', svg: '<svg xmlns="http://www.w3.org/2000/svg"/>', width: 5, height: 7 }),
+    ],
+  ])
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
+  on('fs.exists', () => ({ value: false }))
+  on('fs.read', (_, e) => {
+    const path = pathOf(e)
+    if (!path.endsWith('.json')) originalReads += 1
+    const text = kept.get(path)
+    return text === undefined ? { deny: 'ENOENT' } : { value: text }
+  })
+
+  const ui = await $.ui.mount(keptRow('keep-2', 'C:\\tmp\\gone.png'))
+
+  expect(String((await ui.find({ type: 'Svg' }))?.props.source)).toContain('<svg')
+  expect((await ui.find({ type: 'Text', text: '原檔已不在，這是保存的縮圖' }))?.text).toBe('原檔已不在，這是保存的縮圖')
+  expect(await ui.find({ type: 'Button' })).toBeUndefined()
+  expect(originalReads).toBe(0)
+  await ui.unmount()
+})
+
+test('拿不到插件資料夾就不存縮圖，照樣畫圖', async ($, on) => {
+  let writes = 0
+  on('process.hookEnv', () => ({ value: {} }))
+  on('fs.exists', () => FILE_EXISTS)
+  on('fs.read', () => ({ value: { base64: PNG } }))
+  on('fs.write', () => {
+    writes += 1
+    return { value: undefined }
+  })
+
+  const ui = await $.ui.mount(keptRow('keep-none', 'shot.png'))
+
+  expect(String((await ui.find({ type: 'Svg' }))?.props.source)).toContain('data:image/png;base64,')
+  expect(writes).toBe(0)
+  await ui.unmount()
+})
+
+for (const [system, value, expected, data, sep] of [
+  ['Windows', 'Windows_NT', 'powershell.exe', DATA, '\\'],
+  ['其他系統', undefined, 'sh', '/data', '/'],
+] as const) {
+  test(`${system}保存的縮圖超過上限就從最舊的刪起`, async ($, on) => {
+    const runs: string[] = []
+    const lists: string[] = []
+    const third = Math.floor(LIMIT_BYTES * 0.45)
+    const entry = (name: string, size: number, mtimeMs: number) =>
+      ({ name, kind: 'file', size, mtimeMs, isLink: false }) as const
+    let files = [
+      entry('new.json', third, 3),
+      entry('old.json', third, 1),
+      entry('mid.json', third, 2),
+      entry('notes.txt', LIMIT_BYTES * 3, 0),
+    ]
+    const clock = mock.clock(on)
+    on('session.start', () => ({ cwd: 'C:\\work' }) as never)
+    on('tool.register', () => ({ value: { tool: TOOL } }))
+    on('command.register', () => ({ value: { command: 'img' } }))
+    on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: data } }))
+    on('env.get', () => ({ value }))
+    on('fs.list', (_, e) => {
+      lists.push(pathOf(e))
+      return { value: files }
+    })
+    on('process.run', (_, e) => {
+      runs.push(JSON.stringify(e))
+      return ran('')
+    })
+
+    await $.session.start({ cwd: 'C:\\work', surface: 'vscode', isInteractive: true })
+    await clock.advance(29000)
+    expect(lists.length).toBe(0)
+    await clock.advance(2000)
+
+    // 測試環境在 Windows 上會把 /data 補成 C:\data，比對時去掉磁碟代號、統一斜線
+    const plain = (path: string) => path.replace(/\\/g, '/').replace(/^[A-Za-z]:/, '')
+    expect(lists.map(plain)).toEqual([plain(`${data}${sep}thumbs`)])
+    expect(runs.length).toBe(1)
+    expect(runs[0]).toContain(expected)
+    expect(runs[0]).toContain('old.json')
+    expect(runs[0]).not.toContain('mid.json')
+    expect(runs[0]).not.toContain('notes.txt')
+
+    // 之後每十分鐘看一次，沒超過就不刪
+    files = files.slice(0, 1)
+    await clock.advance(10 * 60 * 1000)
+    expect(lists.length).toBe(2)
+    expect(runs.length).toBe(1)
+  })
+}
