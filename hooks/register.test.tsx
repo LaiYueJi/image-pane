@@ -381,3 +381,165 @@ for (const [system, value, expected, data] of [
     expect(runs.length).toBe(1)
   })
 }
+
+const SHOT = 'C:\\shots\\desk2.png'
+const readRow = (id: string, surface: 'vscode' | 'desktop' = 'vscode', file = SHOT) =>
+  ({
+    plugin: 'image-pane',
+    component: 'ToolUse',
+    requestId: id,
+    surface,
+    props: {
+      tool_use_id: id,
+      tool: 'Read',
+      input: { file_path: file },
+      isRunning: false,
+      isErrored: false,
+      isInterrupted: false,
+      // VS Code 只給結果裡的文字，圖片不在這裡
+      output: '',
+    },
+  }) as never
+const readAnswer = (base64: string) => ({
+  result: { type: 'image', file: { base64, type: 'image/png', originalSize: 70 } },
+})
+const engineRow = (on: Parameters<Parameters<typeof test>[1]>[1]) =>
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+// 縮圖在背景存，等它寫完
+const settle = async (done: () => boolean) => {
+  for (let i = 0; i < 200 && !done(); i++) await Promise.resolve()
+}
+
+test('Read 讀圖時存下 Claude 看到的那張，VS Code 那列下面畫出來', async ($, on) => {
+  const written = new Map<string, string>()
+  let id = ''
+  let redrawn = 0
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
+  on('tool.call', (_, e) => {
+    id = (e as { tool_use_id?: string }).tool_use_id ?? ''
+    return readAnswer(PNG) as never
+  })
+  on('fs.exists', () => FILE_EXISTS)
+  on('fs.write', (_, e) => {
+    written.set(pathOf(e), (e as unknown as { text: string }).text)
+    return { value: undefined }
+  })
+  on('ui.invalidate', () => {
+    redrawn += 1
+    return { value: undefined }
+  })
+  engineRow(on)
+
+  const answer = await $.tool.call({ tool: 'Read', file_path: SHOT } as never)
+  // 存好後會叫畫面重畫
+  await settle(() => redrawn > 0)
+
+  expect(answer.result).toMatchObject({ type: 'image' })
+  expect(id).not.toBe('')
+  expect([...written.keys()].map(fromData)).toEqual([`thumbs/${thumbName(id, SHOT)}`])
+  expect(JSON.parse([...written.values()][0] ?? '{}')).toMatchObject({ v: 1, path: SHOT, width: 1, height: 1 })
+
+  const ui = await $.ui.mount(readRow(id))
+  expect((await ui.find({ type: 'Text', text: 'engine' }))?.text).toBe('engine')
+  expect(String((await ui.find({ type: 'Svg' }))?.props.source)).toContain('data:image/png;base64,')
+  expect((await ui.find({ type: 'Button', text: '開啟檔案' }))?.text).toBe('開啟檔案')
+  await ui.unmount()
+})
+
+for (const [system, value, expected] of [
+  ['Windows', 'Windows_NT', 'powershell.exe'],
+  ['其他系統', undefined, 'sh'],
+] as const) {
+  test(`${system} Read 的大圖從標準輸入送去縮，不讀原檔`, async ($, on) => {
+    const runs: { argv: string[]; init?: { stdin?: string; env?: Record<string, string> } }[] = []
+    let originalReads = 0
+    let writes = 0
+    on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
+    on('tool.call', () => readAnswer(TOO_BIG) as never)
+    on('env.get', () => ({ value }))
+    on('fs.read', () => {
+      originalReads += 1
+      return { deny: 'ENOENT' }
+    })
+    on('fs.write', () => {
+      writes += 1
+      return { value: undefined }
+    })
+    on('process.run', (_, e) => {
+      runs.push(e as never)
+      return ran(PNG)
+    })
+    on('ui.invalidate', () => ({ value: undefined }))
+
+    await $.tool.call({ tool: 'Read', file_path: SHOT } as never)
+    await settle(() => writes > 0)
+
+    expect(writes).toBe(1)
+    expect(originalReads).toBe(0)
+    expect(runs.length).toBe(1)
+    expect(runs[0]?.argv[0]).toBe(expected)
+    expect(runs[0]?.init?.stdin).toBe(TOO_BIG)
+    if (expected === 'sh') expect(runs[0]?.argv[4]).toBe('-')
+    else expect(runs[0]?.init?.env?.IMAGE_PANE_PATH).toBe('')
+  })
+}
+
+test('重開對話後 Read 那列畫保存的縮圖，原檔不在就註明', async ($, on) => {
+  const kept = new Map(
+    ['read-old', 'read-gone'].map(id => [
+      `thumbs/${thumbName(id, SHOT)}`,
+      JSON.stringify({ v: 1, path: SHOT, svg: '<svg xmlns="http://www.w3.org/2000/svg"/>', width: 5, height: 7 }),
+    ]),
+  )
+  let exists = true
+  let originalReads = 0
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
+  on('fs.exists', () => ({ value: exists }))
+  on('fs.read', (_, e) => {
+    const path = pathOf(e)
+    if (!path.endsWith('.json')) originalReads += 1
+    const text = kept.get(fromData(path))
+    return text === undefined ? { deny: 'ENOENT' } : { value: text }
+  })
+  engineRow(on)
+
+  const ui = await $.ui.mount(readRow('read-old'))
+  expect(String((await ui.find({ type: 'Svg' }))?.props.source)).toContain('<svg')
+  expect((await ui.find({ type: 'Button', text: '開啟檔案' }))?.text).toBe('開啟檔案')
+  await ui.unmount()
+
+  exists = false
+  const gone = await $.ui.mount(readRow('read-gone'))
+  expect((await gone.find({ type: 'Text', text: '原檔已不在' }))?.text).toBe('原檔已不在')
+  expect(await gone.find({ type: 'Button' })).toBeUndefined()
+  await gone.unmount()
+
+  // 沒存過縮圖的（例如裝外掛前讀的）不去讀原檔，那列照原樣
+  exists = true
+  for (const other of [readRow('read-never'), readRow('read-old', 'desktop'), readRow('read-svg', 'vscode', 'C:\\a.svg')]) {
+    const row = await $.ui.mount(other)
+    expect(await row.find({ type: 'Svg' })).toBeUndefined()
+    expect((await row.find({ type: 'Text' }))?.text).toBe('engine')
+    await row.unmount()
+  }
+  expect(originalReads).toBe(0)
+})
+
+test('Read 讀到的不是圖片就不存縮圖', async ($, on) => {
+  let writes = 0
+  on('process.hookEnv', () => ({ value: { CLAUDE_PLUGIN_DATA: DATA } }))
+  on('tool.call', () => ({ result: { type: 'text', file: { filePath: 'C:\\a.txt', content: 'hi' } } }) as never)
+  on('fs.write', () => {
+    writes += 1
+    return { value: undefined }
+  })
+
+  const answer = await $.tool.call({ tool: 'Read', file_path: 'C:\\a.txt' } as never)
+  await settle(() => writes > 0)
+
+  expect(answer.result).toMatchObject({ type: 'text' })
+  expect(writes).toBe(0)
+})

@@ -11,6 +11,7 @@ VS Code 面板不會顯示 Claude 回覆裡的圖片，截圖、圖表都只能�
 ## 功能
 
 - **圖片畫在對話裡**：Claude 用內建的 `SendUserFile` 傳圖時，VS Code 裡那一列會變成圖片，網頁版與手機照常收到。
+- **Claude 看的圖也看得到**：Claude 用 Read 讀圖片時，VS Code 那一列下面會顯示它看到的那張，跟網頁版、手機一樣。
 - **沒開遠端控制也能看**：沒有 `SendUserFile` 時，Claude 改用插件的 `show_image` 工具，圖片只顯示在本機。
 - **開啟原圖**：圖片下方有按鈕，點了用 VS Code 分頁開原始檔。
 - **自動縮圖**：太大的圖會自動縮小，放得下的圖則原檔顯示。
@@ -67,9 +68,11 @@ claude plugin uninstall image-pane
 
 Claude 的截圖常放在暫存資料夾，系統自動清理時會被刪掉。所以插件會把畫過的圖留一份縮圖，重開對話時先用縮圖，不必重新縮一次。
 
+Claude 用 Read 讀的圖，插件在讀的當下就存縮圖，存的是 Claude 當時看到的那張。之後檔案被覆蓋成別張截圖或被刪掉，那一列還是顯示當時那張。
+
 - **縮圖放哪裡**：`~/.claude/plugins/data/` 底下以 `image-pane` 開頭的資料夾，裡面的 `thumbs`。更新插件不會清掉。
 - **佔多少空間**：每張最多約 130 KB，總量上限 200 MB。超過時從最舊的開始刪，刪到 180 MB 以下。開對話 30 秒後檢查一次，之後每 10 分鐘一次。
-- **原檔刪除後**：那一列照樣顯示保存的縮圖，下方註明「原檔已不在」，沒有「開啟原圖」按鈕。
+- **原檔刪除後**：那一列照樣顯示保存的縮圖，下方註明「原檔已不在」，沒有開檔按鈕。
 - **縮圖也被清掉後**：那一列會變回一般的工具呼叫列，不會出錯。
 - **原檔**：留在原本的位置，要自己清。
 - **網頁版與手機的那份**：由 Claude Code 內建的 `SendUserFile` 上傳，與插件無關。
@@ -78,6 +81,7 @@ Claude 的截圖常放在暫存資料夾，系統自動清理時會被刪掉。�
 ## 限制
 
 - **面板裡的圖可能被縮小**：Claude Code 限制單張 SVG 的大小，大約只放得下 95 KB 的圖。要看清楚細節請按「開啟原圖」。
+- **更新前讀的圖不顯示**：Read 那一列的圖是讀的當下存的，插件更新到 1.3.0 之前讀過的圖不會出現。
 - **終端機不顯示圖片**：在終端機裡執行 `claude` 時，只會看到一般的工具呼叫列。
 - **網頁版與手機需要遠端控制**：沒開的話只會顯示在本機。
 - **操作介面目前只有繁體中文**。
@@ -92,7 +96,7 @@ Claude 的截圖常放在暫存資料夾，系統自動清理時會被刪掉。�
 
 ## 權限與隱私
 
-插件和 Claude Code 用同樣的權限執行。它只會讀取你或 Claude 指定的圖片路徑，縮圖存在本機插件自己的資料夾；縮圖、開檔、清理舊縮圖時呼叫上面列的系統工具。插件不會自己連網路，也不會把圖片傳到任何地方。傳到網頁版是 Claude Code 內建的 `SendUserFile` 做的，插件不經手。
+插件和 Claude Code 用同樣的權限執行。它只會讀取你或 Claude 指定的圖片路徑，以及 Claude 用 Read 讀到的圖片，縮圖存在本機插件自己的資料夾；縮圖、開檔、清理舊縮圖時呼叫上面列的系統工具。插件不會自己連網路，也不會把圖片傳到任何地方。傳到網頁版是 Claude Code 內建的 `SendUserFile` 做的，插件不經手。
 
 圖片只顯示給你看，不會送給 Claude。Claude 要看圖的話要另外用 Read 工具讀取。
 
@@ -107,6 +111,7 @@ Claude 的截圖常放在暫存資料夾，系統自動清理時會被刪掉。�
 Shows images right in the Claude Code VS Code panel, which otherwise doesn't render them.
 
 - When Claude sends an image with the built-in `SendUserFile` tool, that row in VS Code becomes the picture. The web and mobile apps receive it as usual.
+- When Claude looks at an image with the Read tool, the picture it saw appears under that row, as it does in the web and mobile apps. The plugin saves it the moment it is read, so the row keeps showing that picture even after the file is overwritten or deleted. Images read before version 1.3.0 don't appear.
 - Without Remote Control there is no `SendUserFile`, so Claude uses the plugin's `show_image` tool. That picture appears only on your machine.
 - An "open original" button below it (labelled 開啟原圖) opens the full file in a VS Code tab.
 - Large images are downscaled automatically. Formats: PNG, JPEG, GIF, BMP, WebP, SVG.

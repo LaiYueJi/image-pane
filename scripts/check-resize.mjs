@@ -38,11 +38,12 @@ function noisePng(width, height) {
   ])
 }
 
-function run(command, args, env = {}) {
+function run(command, args, env = {}, input) {
   const result = spawnSync(command, args, {
     encoding: 'utf8',
     maxBuffer: 64 * 1024 * 1024,
     env: { ...process.env, ...env },
+    input,
   })
   if (result.status !== 0) throw new Error(`${command} exit ${result.status}: ${result.stderr}`)
   return result.stdout.trim()
@@ -64,23 +65,35 @@ const dir = mkdtempSync(join(tmpdir(), 'image-pane-'))
 const path = join(dir, '測試 image.png')
 writeFileSync(path, noisePng(1600, 1000))
 
+// Read 讀到的圖沒有檔案可讀，改從標準輸入送 base64
+const data = readFileSync(path).toString('base64')
+
 try {
   if (process.platform === 'win32') {
-    const base64 = run(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script('ENCODE_WINDOWS')],
-      { IMAGE_PANE_PATH: path, IMAGE_PANE_LIMIT: String(LIMIT) },
-    )
-    if (base64.length > LIMIT) throw new Error(`output is over the limit: ${base64.length}`)
-    check('powershell shrink', base64, { maxSide: 1600 })
+    const encode = (file, input) =>
+      run(
+        'powershell.exe',
+        ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', script('ENCODE_WINDOWS')],
+        { IMAGE_PANE_PATH: file, IMAGE_PANE_LIMIT: String(LIMIT) },
+        input,
+      )
+    for (const [label, base64] of [
+      ['powershell shrink', encode(path)],
+      ['powershell shrink from stdin', encode('', data)],
+    ]) {
+      if (base64.length > LIMIT) throw new Error(`${label}: output is over the limit: ${base64.length}`)
+      check(label, base64, { maxSide: 1600 })
+    }
   } else {
-    const resize = (size, format, quality) =>
-      run('sh', ['-c', script('RESIZE_SH'), 'sh', path, String(size), format, String(quality)])
+    const resize = (size, format, quality, input) =>
+      run('sh', ['-c', script('RESIZE_SH'), 'sh', input === undefined ? path : '-', String(size), format, String(quality)], {}, input)
     check('png 320', resize(320, 'png', 0), { mime: 'image/png', maxSide: 320 })
     check('jpeg 320', resize(320, 'jpeg', 82), { mime: 'image/jpeg', maxSide: 320 })
     const fits = resize(320, 'jpeg', 60)
     if (fits.length > LIMIT) throw new Error(`320px jpeg is over the limit: ${fits.length}`)
     check('jpeg 320 q60', fits, { mime: 'image/jpeg', maxSide: 320 })
+    check('png 320 from stdin', resize(320, 'png', 0, data), { mime: 'image/png', maxSide: 320 })
+    check('jpeg 320 from stdin', resize(320, 'jpeg', 60, data), { mime: 'image/jpeg', maxSide: 320 })
   }
 } finally {
   rmSync(dir, { recursive: true, force: true })
